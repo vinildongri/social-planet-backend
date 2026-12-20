@@ -9,33 +9,40 @@ import { notFound, errorHandler } from './middleware/errorHandler.js';
 
 const app = express();
 
-// Build allowed CORS origins list (env CLIENT_URL + local dev origins)
+// Build allowed CORS origins list (env CLIENT_URL supports comma-separated origins)
+const envOrigins = (process.env.CLIENT_URL || '')
+  .split(',')
+  .map((origin) => origin.trim().replace(/\/$/, ''))
+  .filter(Boolean);
+
 const allowedOrigins = [
-  process.env.CLIENT_URL,
+  ...envOrigins,
+  'https://social-planet-nine.vercel.app',
   'http://localhost:5173',
   'http://localhost:3000',
-]
-  .filter(Boolean)
-  .map((origin) => origin.replace(/\/$/, ''));
+];
 
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      // Allow requests with no Origin header (e.g., curl, Postman, server-to-server)
-      if (!origin) {
-        return callback(null, true);
-      }
-      const normalizedOrigin = origin.replace(/\/$/, '');
-      if (allowedOrigins.includes(normalizedOrigin)) {
-        return callback(null, true);
-      }
-      const corsError = new Error(`Origin ${origin} is not allowed by CORS.`);
-      corsError.statusCode = 403;
-      return callback(corsError, false);
-    },
-    credentials: true,
-  })
-);
+const corsOptions = {
+  origin: (origin, callback) => {
+    // Allow requests with no Origin header (e.g., curl, Postman, server-to-server)
+    if (!origin) {
+      return callback(null, true);
+    }
+    const normalizedOrigin = origin.trim().replace(/\/$/, '');
+    if (allowedOrigins.includes(normalizedOrigin)) {
+      return callback(null, true);
+    }
+    const corsError = new Error(`Origin ${origin} is not allowed by CORS.`);
+    corsError.statusCode = 403;
+    return callback(corsError, false);
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+};
+
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 
 // Parse JSON and URL-encoded bodies (10mb limit to support base64 image fallbacks)
 app.use(express.json({ limit: '10mb' }));
