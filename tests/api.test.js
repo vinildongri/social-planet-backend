@@ -126,11 +126,14 @@ describe('Security Headers, CORS, Health & Swagger Docs', () => {
       '/api/v1/auth/logout',
       '/api/v1/auth/forgot-password',
       '/api/v1/auth/reset-password',
+      '/api/v1/auth/profile',
+      '/api/v1/auth/users/{username}',
       '/api/v1/auth/profile-pic',
       '/api/v1/auth/me',
       '/api/v1/posts',
       '/api/v1/posts/{id}/like',
       '/api/v1/posts/{id}/comment',
+      '/api/v1/posts/{id}/comment/{commentId}',
       '/api/v1/posts/{id}',
     ]) {
       assert.ok(res.body.paths[pathKey], `Missing OpenAPI path: ${pathKey}`);
@@ -658,5 +661,69 @@ describe('Posts (Cursor Pagination, Atomic Like/Comment, Cloudinary Cleanup)', (
       User.findByIdAndUpdate = origFindByIdAndUpdate;
       Post.updateMany = origUpdateMany;
     }
+  });
+
+  test('DELETE /api/v1/posts/:id/comment/:commentId enforces comment/post author and pulls atomically', async () => {
+    const postId = new mongoose.Types.ObjectId();
+    const commentId = new mongoose.Types.ObjectId();
+    const thirdUserId = new mongoose.Types.ObjectId();
+
+    // Neither comment author nor post author -> 403
+    Post.findById = async () => ({
+      _id: postId,
+      authorId: otherUserId,
+      comments: [{ _id: commentId, userId: thirdUserId, text: 'hi' }],
+    });
+
+    const forbidden = await request(app)
+      .delete(`/api/v1/posts/${postId}/comment/${commentId}`)
+      .set('Authorization', `Bearer ${accessToken}`);
+    assert.equal(forbidden.status, 403);
+
+    // Post author can delete someone else's comment
+    let capturedPull = null;
+    Post.findById = async () => ({
+      _id: postId,
+      authorId: userId,
+      comments: [{ _id: commentId, userId: thirdUserId, text: 'hi' }],
+    });
+    Post.findByIdAndUpdate = async (_id, update) => {
+      capturedPull = update;
+      return { _id: postId, comments: [], commentsCount: 0 };
+    };
+
+    const ok = await request(app)
+      .delete(`/api/v1/posts/${postId}/comment/${commentId}`)
+      .set('Authorization', `Bearer ${accessToken}`);
+    assert.equal(ok.status, 200);
+    assert.deepEqual(capturedPull, {
+      $pull: { comments: { _id: String(commentId) } },
+    });
+  });
+
+  test('PUT /api/v1/posts/:id edits caption (author only) and GET /api/v1/posts/:id returns post', async () => {
+    const postId = new mongoose.Types.ObjectId();
+
+    const postDoc = {
+      _id: postId,
+      authorId: userId,
+      text: 'Old caption',
+      imageUrl: '',
+      async save() {
+        return this;
+      },
+    };
+    Post.findById = async () => postDoc;
+
+    const getRes = await request(app).get(`/api/v1/posts/${postId}`);
+    assert.equal(getRes.status, 200);
+    assert.equal(getRes.body.text, 'Old caption');
+
+    const editRes = await request(app)
+      .put(`/api/v1/posts/${postId}`)
+      .set('Authorization', `Bearer ${accessToken}`)
+      .send({ text: 'New caption' });
+    assert.equal(editRes.status, 200);
+    assert.equal(postDoc.text, 'New caption');
   });
 });

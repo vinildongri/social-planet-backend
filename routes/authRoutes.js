@@ -8,6 +8,8 @@ import {
   logout,
   forgotPassword,
   resetPassword,
+  updateProfile,
+  getPublicProfile,
   updateProfilePic,
   deleteProfilePic,
   getMe,
@@ -26,8 +28,10 @@ router.post('/refresh', refreshSession);
 router.post('/logout', logout);
 router.post('/forgot-password', authLimiter, otpEmailLimiter, forgotPassword);
 router.post('/reset-password', authLimiter, resetPassword);
+router.put('/profile', protect, updateProfile);
 router.put('/profile-pic', protect, uploadProfilePic, updateProfilePic);
 router.delete('/profile-pic', protect, deleteProfilePic);
+router.get('/users/:username', getPublicProfile);
 router.get('/me', protect, getMe);
 
 export default router;

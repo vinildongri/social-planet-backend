@@ -687,6 +687,123 @@ export const deleteProfilePic = async (req, res, next) => {
 };
 
 /**
+ * @desc    Update logged-in user's profile (name, username, bio) & sync to posts
+ * @route   PUT /api/v1/auth/profile
+ * @access  Protected
+ */
+export const updateProfile = async (req, res, next) => {
+  try {
+    const { name, username, bio } = req.body;
+    const updates = {};
+
+    if (name !== undefined) {
+      const nameError = validateName(name);
+      if (nameError) {
+        return res.status(400).json({ message: nameError });
+      }
+      updates.name = name.trim();
+    }
+
+    if (username !== undefined) {
+      const usernameError = validateUsername(username);
+      if (usernameError) {
+        return res.status(400).json({ message: usernameError });
+      }
+      const normalizedUsername = username.trim().toLowerCase();
+      if (normalizedUsername !== req.user.username) {
+        const existing = await User.exists({
+          username: normalizedUsername,
+          _id: { $ne: req.user._id },
+        });
+        if (existing) {
+          return res
+            .status(409)
+            .json({ message: 'This username is already taken.' });
+        }
+      }
+      updates.username = normalizedUsername;
+    }
+
+    if (bio !== undefined) {
+      if (typeof bio !== 'string') {
+        return res.status(400).json({ message: 'Bio must be a string.' });
+      }
+      const trimmedBio = bio.trim();
+      if (trimmedBio.length > 160) {
+        return res
+          .status(400)
+          .json({ message: 'Bio cannot exceed 160 characters.' });
+      }
+      updates.bio = trimmedBio;
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return res.status(400).json({
+        message: 'Provide at least one field to update (name, username, or bio).',
+      });
+    }
+
+    const updatedUser = await User.findByIdAndUpdate(
+      req.user._id,
+      { $set: updates },
+      { new: true, runValidators: true }
+    ).select('-password');
+
+    // Keep denormalized authorName / authorUsername in sync on existing posts
+    const postSync = {};
+    if (updates.name) {
+      postSync.authorName = updates.name;
+    }
+    if (updates.username) {
+      postSync.authorUsername = updates.username;
+    }
+    if (Object.keys(postSync).length > 0) {
+      await Post.updateMany({ authorId: req.user._id }, { $set: postSync });
+    }
+
+    return res.status(200).json({
+      message: 'Profile updated successfully.',
+      user: updatedUser.toJSON(),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * @desc    Get a user's public profile by username (safe fields only + postsCount)
+ * @route   GET /api/v1/auth/users/:username
+ * @access  Public
+ */
+export const getPublicProfile = async (req, res, next) => {
+  try {
+    const username = (req.params.username || '').trim().toLowerCase();
+    if (!username) {
+      return res.status(400).json({ message: 'Username is required.' });
+    }
+
+    const user = await User.findOne({ username })
+      .select('name username profilePicUrl bio createdAt')
+      .lean();
+
+    if (!user) {
+      return res.status(404).json({ message: 'User not found.' });
+    }
+
+    const postsCount = await Post.countDocuments({ authorUsername: username });
+
+    return res.status(200).json({
+      user: {
+        ...user,
+        postsCount,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
  * @desc    Get the currently logged-in user's profile
  * @route   GET /api/v1/auth/me
  * @access  Protected

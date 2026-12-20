@@ -51,6 +51,12 @@ const userSchema = new mongoose.Schema(
       default: '',
       trim: true,
     },
+    bio: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: [160, 'Bio cannot exceed 160 characters'],
+    },
     // Stored hashed (SHA-256) directly inside User to keep strictly 2 collections
     otp: {
       type: String,

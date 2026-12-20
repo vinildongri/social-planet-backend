@@ -355,6 +355,123 @@ export const addComment = async (req, res, next) => {
 };
 
 /**
+ * @desc    Get a single post by ID (shareable permalink)
+ * @route   GET /api/v1/posts/:id
+ * @access  Public
+ */
+export const getPostById = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ message: 'Invalid post ID format.' });
+    }
+
+    const post = await Post.findById(id);
+    if (!post) {
+      return res.status(404).json({ message: 'Post not found.' });
+    }
+
+    return res.status(200).json(post);
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * @desc    Edit a post's caption/text (author only)
+ * @route   PUT /api/v1/posts/:id
+ * @access  Protected
+ */
+export const updatePost = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ message: 'Invalid post ID format.' });
+    }
+
+    if (typeof req.body.text !== 'string') {
+      return res.status(400).json({ message: 'Post text must be a string.' });
+    }
+
+    const text = req.body.text.trim();
+    const post = await Post.findById(id);
+    if (!post) {
+      return res.status(404).json({ message: 'Post not found.' });
+    }
+
+    if (post.authorId.toString() !== req.user._id.toString()) {
+      return res.status(403).json({
+        message: 'Forbidden. You can only edit your own posts.',
+      });
+    }
+
+    if (!text && !post.imageUrl) {
+      return res.status(400).json({
+        message: 'A post must contain either text, an image, or a video.',
+      });
+    }
+
+    post.text = text;
+    await post.save();
+
+    return res.status(200).json(post);
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * @desc    Delete a comment (allowed for comment author OR post author)
+ * @route   DELETE /api/v1/posts/:id/comment/:commentId
+ * @access  Protected
+ */
+export const deleteComment = async (req, res, next) => {
+  try {
+    const { id, commentId } = req.params;
+
+    if (
+      !mongoose.Types.ObjectId.isValid(id) ||
+      !mongoose.Types.ObjectId.isValid(commentId)
+    ) {
+      return res.status(400).json({ message: 'Invalid post or comment ID.' });
+    }
+
+    const post = await Post.findById(id);
+    if (!post) {
+      return res.status(404).json({ message: 'Post not found.' });
+    }
+
+    const comment = post.comments.find((c) => c._id.toString() === commentId);
+    if (!comment) {
+      return res.status(404).json({ message: 'Comment not found.' });
+    }
+
+    const currentUserId = req.user._id.toString();
+    const isCommentAuthor = comment.userId.toString() === currentUserId;
+    const isPostAuthor = post.authorId.toString() === currentUserId;
+
+    if (!isCommentAuthor && !isPostAuthor) {
+      return res.status(403).json({
+        message:
+          'Forbidden. Only the comment author or post author can delete this comment.',
+      });
+    }
+
+    const updatedPost = await Post.findByIdAndUpdate(
+      id,
+      { $pull: { comments: { _id: commentId } } },
+      { new: true }
+    );
+
+    return res.status(200).json(updatedPost);
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
  * @desc    Delete a post (author only) and remove its image from Cloudinary
  * @route   DELETE /api/v1/posts/:id
  * @access  Protected

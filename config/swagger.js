@@ -57,6 +57,10 @@ const swaggerSpec = {
             type: 'string',
             example: 'https://res.cloudinary.com/demo/image/upload/avatar.jpg',
           },
+          bio: {
+            type: 'string',
+            example: 'Building cool stuff on SocialPlanet',
+          },
           createdAt: { type: 'string', format: 'date-time' },
           updatedAt: { type: 'string', format: 'date-time' },
         },
@@ -387,6 +391,52 @@ const swaggerSpec = {
         },
       },
     },
+    '/api/v1/auth/profile': {
+      put: {
+        tags: ['Auth'],
+        summary: 'Update logged-in user profile (name, username, bio) & sync to posts',
+        security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  name: { type: 'string', example: 'Aarav Sharma' },
+                  username: { type: 'string', example: 'aarav_sharma' },
+                  bio: { type: 'string', example: 'Full-stack developer' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: { description: 'Profile updated' },
+          400: { description: 'Validation error' },
+          401: { description: 'Unauthorized' },
+          409: { description: 'Username already taken' },
+        },
+      },
+    },
+    '/api/v1/auth/users/{username}': {
+      get: {
+        tags: ['Auth'],
+        summary: 'Get public profile by username (safe fields + postsCount)',
+        parameters: [
+          {
+            name: 'username',
+            in: 'path',
+            required: true,
+            schema: { type: 'string' },
+          },
+        ],
+        responses: {
+          200: { description: 'Public profile returned' },
+          404: { description: 'User not found' },
+        },
+      },
+    },
     '/api/v1/auth/profile-pic': {
       put: {
         tags: ['Auth'],
@@ -624,7 +674,85 @@ const swaggerSpec = {
         },
       },
     },
+    '/api/v1/posts/{id}/comment/{commentId}': {
+      delete: {
+        tags: ['Posts'],
+        summary: 'Delete a comment (allowed for comment author or post author)',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+          {
+            name: 'commentId',
+            in: 'path',
+            required: true,
+            schema: { type: 'string' },
+          },
+        ],
+        responses: {
+          200: { description: 'Updated post without the deleted comment' },
+          400: { description: 'Invalid ID' },
+          401: { description: 'Unauthorized' },
+          403: { description: 'Forbidden' },
+          404: { description: 'Post or comment not found' },
+        },
+      },
+    },
     '/api/v1/posts/{id}': {
+      get: {
+        tags: ['Posts'],
+        summary: 'Get a single post by ID (shareable permalink)',
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+        ],
+        responses: {
+          200: {
+            description: 'Post returned',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/Post' },
+              },
+            },
+          },
+          400: { description: 'Invalid post ID' },
+          404: { description: 'Post not found' },
+        },
+      },
+      put: {
+        tags: ['Posts'],
+        summary: 'Edit a post caption/text (author only)',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['text'],
+                properties: {
+                  text: { type: 'string', example: 'Updated caption!' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: {
+            description: 'Updated post',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/Post' },
+              },
+            },
+          },
+          400: { description: 'Invalid post ID or empty post' },
+          401: { description: 'Unauthorized' },
+          403: { description: 'Forbidden' },
+          404: { description: 'Post not found' },
+        },
+      },
       delete: {
         tags: ['Posts'],
         summary: 'Delete a post (author only) and clean up its Cloudinary image',
