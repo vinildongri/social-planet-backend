@@ -40,7 +40,7 @@ export const errorHandler = (err, _req, res, _next) => {
   if (err.name === 'MulterError') {
     statusCode = 400;
     if (err.code === 'LIMIT_FILE_SIZE') {
-      message = 'Image size exceeds the 5 MB limit.';
+      message = 'File size exceeds the 15 MB limit (5 MB max for images, 15 MB max for videos).';
     } else {
       message = err.message;
     }

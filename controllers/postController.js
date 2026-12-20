@@ -5,6 +5,27 @@ import {
   uploadBufferToCloudinary,
   deleteFromCloudinary,
 } from '../config/cloudinary.js';
+import { MAX_IMAGE_BYTES } from '../middleware/upload.js';
+
+const VIDEO_URL_PATTERN = /\.(mp4|webm|mov)(\?.*)?$/i;
+
+const getUploadedFile = (req) => {
+  if (req.file) {
+    return req.file;
+  }
+  const files = req.files || {};
+  return files.media?.[0] || files.image?.[0] || files.video?.[0] || null;
+};
+
+const inferMediaTypeFromUrl = (url) => {
+  if (!url) {
+    return '';
+  }
+  if (url.startsWith('data:video/') || VIDEO_URL_PATTERN.test(url)) {
+    return 'video';
+  }
+  return 'image';
+};
 
 /**
  * Escape special regex characters so user search input is matched literally.
@@ -180,23 +201,45 @@ export const createPost = async (req, res, next) => {
     let imageUrl =
       typeof req.body.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
     let imagePublicId = '';
+    let mediaType = inferMediaTypeFromUrl(imageUrl);
 
-    // Handle multipart file upload via multer memoryStorage (Render-safe)
-    if (req.file && req.file.buffer) {
+    const file = getUploadedFile(req);
+
+    // Handle multipart image/video upload via multer memoryStorage (Render-safe)
+    if (file && file.buffer) {
+      const isVideo = Boolean(file.mimetype && file.mimetype.startsWith('video/'));
+
+      if (!isVideo && file.size > MAX_IMAGE_BYTES) {
+        return res.status(400).json({
+          message: 'Image size exceeds the 5 MB limit.',
+        });
+      }
+
       if (isCloudinaryConfigured()) {
-        const uploaded = await uploadBufferToCloudinary(req.file.buffer);
+        const uploaded = await uploadBufferToCloudinary(
+          file.buffer,
+          'socialplanet/posts',
+          isVideo ? 'video' : 'image'
+        );
         imageUrl = uploaded.url;
         imagePublicId = uploaded.publicId;
+        mediaType = isVideo ? 'video' : 'image';
+      } else if (isVideo) {
+        return res.status(400).json({
+          message:
+            'Video uploads require Cloudinary configuration on the server.',
+        });
       } else {
-        // Fallback to base64 data URI when Cloudinary env vars are not configured
-        const base64Data = req.file.buffer.toString('base64');
-        imageUrl = `data:${req.file.mimetype};base64,${base64Data}`;
+        // Fallback to base64 data URI for images when Cloudinary env vars are not configured
+        const base64Data = file.buffer.toString('base64');
+        imageUrl = `data:${file.mimetype};base64,${base64Data}`;
+        mediaType = 'image';
       }
     }
 
     if (!text && !imageUrl) {
       return res.status(400).json({
-        message: 'A post must contain either text or an image.',
+        message: 'A post must contain either text, an image, or a video.',
       });
     }
 
@@ -204,9 +247,11 @@ export const createPost = async (req, res, next) => {
       authorId: req.user._id,
       authorName: req.user.name,
       authorUsername: req.user.username,
+      authorProfilePic: req.user.profilePicUrl || '',
       text,
       imageUrl,
       imagePublicId,
+      mediaType,
     });
 
     return res.status(201).json(post);
@@ -334,11 +379,12 @@ export const deletePost = async (req, res, next) => {
     }
 
     const publicIdToDelete = post.imagePublicId;
+    const resourceType = post.mediaType === 'video' ? 'video' : 'image';
     await post.deleteOne();
 
-    // Best-effort cleanup of stored Cloudinary image asset
+    // Best-effort cleanup of stored Cloudinary image/video asset
     if (publicIdToDelete) {
-      await deleteFromCloudinary(publicIdToDelete);
+      await deleteFromCloudinary(publicIdToDelete, resourceType);
     }
 
     return res.status(200).json({

@@ -1,6 +1,12 @@
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
+import Post from '../models/Post.js';
+import {
+  isCloudinaryConfigured,
+  uploadBufferToCloudinary,
+  deleteFromCloudinary,
+} from '../config/cloudinary.js';
 import {
   sendOtpEmail,
   sendPasswordResetOtpEmail,
@@ -576,6 +582,104 @@ export const resetPassword = async (req, res, next) => {
 
     return res.status(200).json({
       message: 'Password reset successfully. Please log in with your new password.',
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * @desc    Upload or replace the logged-in user's profile picture (syncs to posts)
+ * @route   PUT /api/v1/auth/profile-pic
+ * @access  Protected
+ */
+export const updateProfilePic = async (req, res, next) => {
+  try {
+    const files = req.files || {};
+    const file =
+      req.file || files.profilePic?.[0] || files.avatar?.[0] || files.image?.[0];
+
+    let profilePicUrl =
+      typeof req.body?.profilePicUrl === 'string'
+        ? req.body.profilePicUrl.trim()
+        : '';
+    let profilePicPublicId = '';
+
+    if (file && file.buffer) {
+      if (isCloudinaryConfigured()) {
+        const uploaded = await uploadBufferToCloudinary(
+          file.buffer,
+          'socialplanet/avatars',
+          'image'
+        );
+        profilePicUrl = uploaded.url;
+        profilePicPublicId = uploaded.publicId;
+      } else {
+        const base64Data = file.buffer.toString('base64');
+        profilePicUrl = `data:${file.mimetype};base64,${base64Data}`;
+      }
+    }
+
+    if (!profilePicUrl) {
+      return res.status(400).json({
+        message: 'Please provide a profile picture file or profilePicUrl.',
+      });
+    }
+
+    const oldPublicId = req.user.profilePicPublicId;
+
+    const updatedUser = await User.findByIdAndUpdate(
+      req.user._id,
+      { $set: { profilePicUrl, profilePicPublicId } },
+      { new: true }
+    ).select('-password');
+
+    // Sync avatar onto existing posts so feeds display it without extra joins
+    await Post.updateMany(
+      { authorId: req.user._id },
+      { $set: { authorProfilePic: profilePicUrl } }
+    );
+
+    if (oldPublicId && oldPublicId !== profilePicPublicId) {
+      await deleteFromCloudinary(oldPublicId, 'image');
+    }
+
+    return res.status(200).json({
+      message: 'Profile picture updated successfully.',
+      user: updatedUser.toJSON(),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * @desc    Remove the logged-in user's profile picture (cleans up Cloudinary & posts)
+ * @route   DELETE /api/v1/auth/profile-pic
+ * @access  Protected
+ */
+export const deleteProfilePic = async (req, res, next) => {
+  try {
+    const oldPublicId = req.user.profilePicPublicId;
+
+    const updatedUser = await User.findByIdAndUpdate(
+      req.user._id,
+      { $set: { profilePicUrl: '', profilePicPublicId: '' } },
+      { new: true }
+    ).select('-password');
+
+    await Post.updateMany(
+      { authorId: req.user._id },
+      { $set: { authorProfilePic: '' } }
+    );
+
+    if (oldPublicId) {
+      await deleteFromCloudinary(oldPublicId, 'image');
+    }
+
+    return res.status(200).json({
+      message: 'Profile picture removed successfully.',
+      user: updatedUser.toJSON(),
     });
   } catch (error) {
     return next(error);

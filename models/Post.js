@@ -56,6 +56,11 @@ const postSchema = new mongoose.Schema(
       trim: true,
       lowercase: true,
     },
+    authorProfilePic: {
+      type: String,
+      default: '',
+      trim: true,
+    },
     text: {
       type: String,
       default: '',
@@ -71,6 +76,12 @@ const postSchema = new mongoose.Schema(
       type: String,
       default: '',
       trim: true,
+    },
+    // Media kind for imageUrl so frontend renders <img> or <video> cleanly
+    mediaType: {
+      type: String,
+      enum: ['', 'image', 'video'],
+      default: '',
     },
     likes: {
       type: [likeSchema],

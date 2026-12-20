@@ -53,6 +53,10 @@ const swaggerSpec = {
           username: { type: 'string', example: 'aarav_sharma' },
           email: { type: 'string', example: 'aarav.sharma@gmail.com' },
           isVerified: { type: 'boolean', example: true },
+          profilePicUrl: {
+            type: 'string',
+            example: 'https://res.cloudinary.com/demo/image/upload/avatar.jpg',
+          },
           createdAt: { type: 'string', format: 'date-time' },
           updatedAt: { type: 'string', format: 'date-time' },
         },
@@ -81,6 +85,10 @@ const swaggerSpec = {
           authorId: { type: 'string' },
           authorName: { type: 'string', example: 'Aarav Sharma' },
           authorUsername: { type: 'string', example: 'aarav_sharma' },
+          authorProfilePic: {
+            type: 'string',
+            example: 'https://res.cloudinary.com/demo/image/upload/avatar.jpg',
+          },
           text: { type: 'string', example: 'Hello SocialPlanet!' },
           imageUrl: {
             type: 'string',
@@ -89,6 +97,11 @@ const swaggerSpec = {
           imagePublicId: {
             type: 'string',
             example: 'socialplanet/posts/abc123',
+          },
+          mediaType: {
+            type: 'string',
+            enum: ['', 'image', 'video'],
+            example: 'image',
           },
           likes: { type: 'array', items: { $ref: '#/components/schemas/Like' } },
           comments: {
@@ -374,6 +387,51 @@ const swaggerSpec = {
         },
       },
     },
+    '/api/v1/auth/profile-pic': {
+      put: {
+        tags: ['Auth'],
+        summary: 'Upload or replace profile picture (image max 5 MB; syncs to posts)',
+        security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'multipart/form-data': {
+              schema: {
+                type: 'object',
+                properties: {
+                  profilePic: { type: 'string', format: 'binary' },
+                  avatar: { type: 'string', format: 'binary' },
+                  image: { type: 'string', format: 'binary' },
+                  profilePicUrl: { type: 'string' },
+                },
+              },
+            },
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  profilePicUrl: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: { description: 'Profile picture updated' },
+          400: { description: 'Missing file or invalid image' },
+          401: { description: 'Unauthorized' },
+        },
+      },
+      delete: {
+        tags: ['Auth'],
+        summary: 'Remove profile picture and clean up Cloudinary asset',
+        security: [{ bearerAuth: [] }],
+        responses: {
+          200: { description: 'Profile picture removed' },
+          401: { description: 'Unauthorized' },
+        },
+      },
+    },
     '/api/v1/auth/me': {
       get: {
         tags: ['Auth'],
@@ -454,7 +512,7 @@ const swaggerSpec = {
       },
       post: {
         tags: ['Posts'],
-        summary: 'Create a post with text, image, or both',
+        summary: 'Create a post with text, image (max 5 MB), or video (MP4/WebM/MOV, max 15 MB)',
         security: [{ bearerAuth: [] }],
         requestBody: {
           required: true,
@@ -465,7 +523,9 @@ const swaggerSpec = {
                 properties: {
                   text: { type: 'string' },
                   imageUrl: { type: 'string' },
-                  image: { type: 'string', format: 'binary' },
+                  media: { type: 'string', format: 'binary', description: 'Image (5 MB) or video (15 MB)' },
+                  image: { type: 'string', format: 'binary', description: 'Alias for image upload' },
+                  video: { type: 'string', format: 'binary', description: 'Alias for video upload' },
                 },
               },
             },

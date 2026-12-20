@@ -8,10 +8,13 @@ import {
   logout,
   forgotPassword,
   resetPassword,
+  updateProfilePic,
+  deleteProfilePic,
   getMe,
 } from '../controllers/authController.js';
 import { protect } from '../middleware/auth.js';
 import { authLimiter, otpEmailLimiter } from '../middleware/rateLimiter.js';
+import { uploadProfilePic } from '../middleware/upload.js';
 
 const router = express.Router();
 
@@ -23,6 +26,8 @@ router.post('/refresh', refreshSession);
 router.post('/logout', logout);
 router.post('/forgot-password', authLimiter, otpEmailLimiter, forgotPassword);
 router.post('/reset-password', authLimiter, resetPassword);
+router.put('/profile-pic', protect, uploadProfilePic, updateProfilePic);
+router.delete('/profile-pic', protect, deleteProfilePic);
 router.get('/me', protect, getMe);
 
 export default router;

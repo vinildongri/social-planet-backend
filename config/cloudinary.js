@@ -30,13 +30,14 @@ if (isCloudinaryConfigured()) {
  */
 export const uploadBufferToCloudinary = (
   buffer,
-  folder = 'socialplanet/posts'
+  folder = 'socialplanet/posts',
+  resourceType = 'image'
 ) => {
   return new Promise((resolve, reject) => {
     const uploadStream = cloudinary.uploader.upload_stream(
       {
         folder,
-        resource_type: 'image',
+        resource_type: resourceType,
       },
       (error, result) => {
         if (error) {
@@ -45,6 +46,7 @@ export const uploadBufferToCloudinary = (
         return resolve({
           url: result.secure_url,
           publicId: result.public_id,
+          resourceType: result.resource_type || resourceType,
         });
       }
     );
@@ -60,14 +62,17 @@ export const uploadBufferToCloudinary = (
  * @param {string} publicId - Cloudinary public_id stored on the post.
  * @returns {Promise<boolean>} True if deleted, false if skipped or failed.
  */
-export const deleteFromCloudinary = async (publicId) => {
+export const deleteFromCloudinary = async (
+  publicId,
+  resourceType = 'image'
+) => {
   if (!publicId || !isCloudinaryConfigured()) {
     return false;
   }
 
   try {
     const result = await cloudinary.uploader.destroy(publicId, {
-      resource_type: 'image',
+      resource_type: resourceType,
     });
     return result?.result === 'ok';
   } catch (error) {

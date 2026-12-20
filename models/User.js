@@ -40,6 +40,17 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    profilePicUrl: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    // Cloudinary public_id stored for cleanup when replacing/removing avatar
+    profilePicPublicId: {
+      type: String,
+      default: '',
+      trim: true,
+    },
     // Stored hashed (SHA-256) directly inside User to keep strictly 2 collections
     otp: {
       type: String,

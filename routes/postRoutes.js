@@ -7,15 +7,15 @@ import {
   deletePost,
 } from '../controllers/postController.js';
 import { protect } from '../middleware/auth.js';
-import upload from '../middleware/upload.js';
+import { uploadPostMedia } from '../middleware/upload.js';
 
 const router = express.Router();
 
-// Public feed with pagination, sorting, search, and username filtering
+// Public feed with cursor/offset pagination, sorting, search, and username filtering
 router.get('/', getPosts);
 
 // Protected actions
-router.post('/', protect, upload.single('image'), createPost);
+router.post('/', protect, uploadPostMedia, createPost);
 router.put('/:id/like', protect, toggleLike);
 router.post('/:id/comment', protect, addComment);
 router.delete('/:id', protect, deletePost);

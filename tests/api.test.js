@@ -126,6 +126,7 @@ describe('Security Headers, CORS, Health & Swagger Docs', () => {
       '/api/v1/auth/logout',
       '/api/v1/auth/forgot-password',
       '/api/v1/auth/reset-password',
+      '/api/v1/auth/profile-pic',
       '/api/v1/auth/me',
       '/api/v1/posts',
       '/api/v1/posts/{id}/like',
@@ -571,5 +572,91 @@ describe('Posts (Cursor Pagination, Atomic Like/Comment, Cloudinary Cleanup)', (
     assert.equal(ok.status, 200);
     assert.equal(deletedPost, true);
     assert.equal(destroyedPublicId, 'socialplanet/posts/pic1');
+  });
+
+  test('DELETE /api/v1/posts/:id deletes Cloudinary video with resource_type=video', async () => {
+    const postId = new mongoose.Types.ObjectId();
+    let capturedOptions = null;
+
+    Post.findById = async () => ({
+      _id: postId,
+      authorId: userId,
+      imagePublicId: 'socialplanet/posts/vid1',
+      mediaType: 'video',
+      deleteOne: async () => {},
+    });
+    cloudinary.uploader.destroy = async (_publicId, options) => {
+      capturedOptions = options;
+      return { result: 'ok' };
+    };
+
+    const res = await request(app)
+      .delete(`/api/v1/posts/${postId}`)
+      .set('Authorization', `Bearer ${accessToken}`);
+    assert.equal(res.status, 200);
+    assert.deepEqual(capturedOptions, { resource_type: 'video' });
+  });
+
+  test('PUT & DELETE /api/v1/auth/profile-pic sync posts and clean up Cloudinary', async () => {
+    const origFindByIdAndUpdate = User.findByIdAndUpdate;
+    const origUpdateMany = Post.updateMany;
+
+    const syncedUpdates = [];
+    const destroyed = [];
+
+    User.findById = () =>
+      makeSelectQuery({
+        _id: userId,
+        name: 'Aarav Sharma',
+        username: 'aarav_sharma',
+        email: 'aarav.sharma@gmail.com',
+        profilePicUrl: 'https://res.cloudinary.com/demo/old.jpg',
+        profilePicPublicId: 'socialplanet/avatars/old_pic',
+      });
+    User.findByIdAndUpdate = (_id, update) =>
+      makeSelectQuery({
+        toJSON: () => ({
+          _id: String(userId),
+          username: 'aarav_sharma',
+          profilePicUrl: update.$set.profilePicUrl,
+        }),
+      });
+    Post.updateMany = async (filter, update) => {
+      syncedUpdates.push({ filter, update });
+      return { modifiedCount: 1 };
+    };
+    cloudinary.uploader.destroy = async (publicId, options) => {
+      destroyed.push({ publicId, options });
+      return { result: 'ok' };
+    };
+
+    try {
+      const putRes = await request(app)
+        .put('/api/v1/auth/profile-pic')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ profilePicUrl: 'https://res.cloudinary.com/demo/new.jpg' });
+      assert.equal(putRes.status, 200);
+      assert.equal(
+        putRes.body.user.profilePicUrl,
+        'https://res.cloudinary.com/demo/new.jpg'
+      );
+      assert.deepEqual(syncedUpdates[0].update, {
+        $set: { authorProfilePic: 'https://res.cloudinary.com/demo/new.jpg' },
+      });
+      assert.equal(destroyed[0].publicId, 'socialplanet/avatars/old_pic');
+
+      const delRes = await request(app)
+        .delete('/api/v1/auth/profile-pic')
+        .set('Authorization', `Bearer ${accessToken}`);
+      assert.equal(delRes.status, 200);
+      assert.equal(delRes.body.user.profilePicUrl, '');
+      assert.deepEqual(syncedUpdates[1].update, {
+        $set: { authorProfilePic: '' },
+      });
+      assert.equal(destroyed[1].publicId, 'socialplanet/avatars/old_pic');
+    } finally {
+      User.findByIdAndUpdate = origFindByIdAndUpdate;
+      Post.updateMany = origUpdateMany;
+    }
   });
 });
