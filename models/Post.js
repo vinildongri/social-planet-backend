@@ -66,6 +66,12 @@ const postSchema = new mongoose.Schema(
       default: '',
       trim: true,
     },
+    // Cloudinary public_id stored for automatic asset cleanup on post delete
+    imagePublicId: {
+      type: String,
+      default: '',
+      trim: true,
+    },
     likes: {
       type: [likeSchema],
       default: [],
@@ -92,9 +98,9 @@ postSchema.virtual('commentsCount').get(function getCommentsCount() {
   return this.comments ? this.comments.length : 0;
 });
 
-// Index on createdAt for fast feed pagination and sorting by latest
-postSchema.index({ createdAt: -1 });
-postSchema.index({ authorUsername: 1, createdAt: -1 });
+// Compound index on createdAt + _id for fast feed & cursor-based pagination
+postSchema.index({ createdAt: -1, _id: -1 });
+postSchema.index({ authorUsername: 1, createdAt: -1, _id: -1 });
 
 const Post = mongoose.model('Post', postSchema);
 

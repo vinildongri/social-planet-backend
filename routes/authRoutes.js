@@ -4,16 +4,25 @@ import {
   verifyOtp,
   resendOtp,
   login,
+  refreshSession,
+  logout,
+  forgotPassword,
+  resetPassword,
   getMe,
 } from '../controllers/authController.js';
 import { protect } from '../middleware/auth.js';
+import { authLimiter, otpEmailLimiter } from '../middleware/rateLimiter.js';
 
 const router = express.Router();
 
-router.post('/signup', signup);
-router.post('/verify-otp', verifyOtp);
-router.post('/resend-otp', resendOtp);
-router.post('/login', login);
+router.post('/signup', authLimiter, signup);
+router.post('/verify-otp', authLimiter, verifyOtp);
+router.post('/resend-otp', authLimiter, otpEmailLimiter, resendOtp);
+router.post('/login', authLimiter, login);
+router.post('/refresh', refreshSession);
+router.post('/logout', logout);
+router.post('/forgot-password', authLimiter, otpEmailLimiter, forgotPassword);
+router.post('/reset-password', authLimiter, resetPassword);
 router.get('/me', protect, getMe);
 
 export default router;

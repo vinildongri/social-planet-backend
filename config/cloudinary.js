@@ -26,7 +26,7 @@ if (isCloudinaryConfigured()) {
  *
  * @param {Buffer} buffer - File binary buffer from multer memoryStorage.
  * @param {string} folder - Destination folder in Cloudinary.
- * @returns {Promise<string>} Secure URL of the uploaded image.
+ * @returns {Promise<{ url: string, publicId: string }>} Secure URL and public ID.
  */
 export const uploadBufferToCloudinary = (
   buffer,
@@ -42,12 +42,41 @@ export const uploadBufferToCloudinary = (
         if (error) {
           return reject(error);
         }
-        return resolve(result.secure_url);
+        return resolve({
+          url: result.secure_url,
+          publicId: result.public_id,
+        });
       }
     );
 
     uploadStream.end(buffer);
   });
+};
+
+/**
+ * Best-effort deletion of a Cloudinary image asset by publicId.
+ * Logs warnings on failure instead of throwing so post deletion still succeeds.
+ *
+ * @param {string} publicId - Cloudinary public_id stored on the post.
+ * @returns {Promise<boolean>} True if deleted, false if skipped or failed.
+ */
+export const deleteFromCloudinary = async (publicId) => {
+  if (!publicId || !isCloudinaryConfigured()) {
+    return false;
+  }
+
+  try {
+    const result = await cloudinary.uploader.destroy(publicId, {
+      resource_type: 'image',
+    });
+    return result?.result === 'ok';
+  } catch (error) {
+    console.warn(
+      `Cloudinary cleanup failed for "${publicId}":`,
+      error.message || error
+    );
+    return false;
+  }
 };
 
 export { cloudinary };

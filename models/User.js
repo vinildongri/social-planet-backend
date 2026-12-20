@@ -51,6 +51,23 @@ const userSchema = new mongoose.Schema(
       default: null,
       select: false,
     },
+    // Dedicated password-reset OTP (separate from signup OTP)
+    resetOtp: {
+      type: String,
+      default: null,
+      select: false,
+    },
+    resetOtpExpires: {
+      type: Date,
+      default: null,
+      select: false,
+    },
+    // SHA-256 hash of the active refresh token (rotated on refresh, cleared on logout)
+    refreshTokenHash: {
+      type: String,
+      default: null,
+      select: false,
+    },
   },
   {
     collection: 'users',
@@ -82,6 +99,9 @@ userSchema.set('toJSON', {
     delete ret.password;
     delete ret.otp;
     delete ret.otpExpires;
+    delete ret.resetOtp;
+    delete ret.resetOtpExpires;
+    delete ret.refreshTokenHash;
     return ret;
   },
 });

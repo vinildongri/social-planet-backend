@@ -1,7 +1,10 @@
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
-import { sendOtpEmail } from '../utils/sendEmail.js';
+import {
+  sendOtpEmail,
+  sendPasswordResetOtpEmail,
+} from '../utils/sendEmail.js';
 import {
   validateName,
   validateUsername,
@@ -10,14 +13,49 @@ import {
 } from '../utils/validators.js';
 
 const OTP_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
+const REFRESH_COOKIE_NAME = 'refreshToken';
+const REFRESH_COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+const getRefreshSecret = () =>
+  process.env.JWT_REFRESH_SECRET || `${process.env.JWT_SECRET}_refresh`;
+
+const getRefreshCookieOptions = () => {
+  const isProd = process.env.NODE_ENV === 'production';
+  return {
+    httpOnly: true,
+    secure: isProd,
+    // Cross-site Vercel <-> Render requires SameSite=None with Secure in production
+    sameSite: isProd ? 'none' : 'lax',
+    path: '/api/v1/auth',
+    maxAge: REFRESH_COOKIE_MAX_AGE_MS,
+  };
+};
+
+const getClearRefreshCookieOptions = () => {
+  const { maxAge: _unused, ...options } = getRefreshCookieOptions();
+  return options;
+};
 
 /**
- * Generate a signed JWT for the given user ID.
+ * Generate a short-lived signed access JWT.
  */
-const generateToken = (userId) => {
-  return jwt.sign({ id: userId }, process.env.JWT_SECRET, {
-    expiresIn: process.env.JWT_EXPIRES_IN || '7d',
+const generateAccessToken = (userId) => {
+  return jwt.sign({ id: userId, type: 'access' }, process.env.JWT_SECRET, {
+    expiresIn: process.env.JWT_EXPIRES_IN || '15m',
   });
+};
+
+/**
+ * Generate a signed refresh JWT with a unique jti so every rotation is distinct.
+ */
+const generateRefreshToken = (userId) => {
+  return jwt.sign(
+    { id: userId, type: 'refresh', jti: crypto.randomUUID() },
+    getRefreshSecret(),
+    {
+      expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '7d',
+    }
+  );
 };
 
 /**
@@ -26,10 +64,10 @@ const generateToken = (userId) => {
 const generateOtp = () => crypto.randomInt(100000, 1000000).toString();
 
 /**
- * Hash an OTP using SHA-256 before storing it in MongoDB.
+ * Hash a secret value (OTP or refresh token) with SHA-256 before storing in MongoDB.
  */
-const hashOtp = (otp) =>
-  crypto.createHash('sha256').update(String(otp)).digest('hex');
+const hashValue = (value) =>
+  crypto.createHash('sha256').update(String(value)).digest('hex');
 
 /**
  * Timing-safe comparison of two hex hash strings.
@@ -39,6 +77,21 @@ const hashesMatch = (a, b) => {
     return false;
   }
   return crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
+};
+
+/**
+ * Issue a new access token + rotated HttpOnly refresh cookie and persist its hash.
+ */
+const issueAuthSession = async (user, res) => {
+  const accessToken = generateAccessToken(user._id);
+  const refreshToken = generateRefreshToken(user._id);
+
+  user.refreshTokenHash = hashValue(refreshToken);
+  await user.save();
+
+  res.cookie(REFRESH_COOKIE_NAME, refreshToken, getRefreshCookieOptions());
+
+  return accessToken;
 };
 
 /**
@@ -109,7 +162,11 @@ export const signup = async (req, res, next) => {
 
     // Use provided username (strictly validated) or auto-generate a unique one from email
     let finalUsername;
-    if (username !== undefined && username !== null && String(username).trim() !== '') {
+    if (
+      username !== undefined &&
+      username !== null &&
+      String(username).trim() !== ''
+    ) {
       const usernameError = validateUsername(username);
       if (usernameError) {
         return res.status(400).json({ message: usernameError });
@@ -135,7 +192,7 @@ export const signup = async (req, res, next) => {
       email: normalizedEmail,
       password,
       isVerified: false,
-      otp: hashOtp(otp),
+      otp: hashValue(otp),
       otpExpires,
     });
     createdUserId = user._id;
@@ -162,7 +219,7 @@ export const signup = async (req, res, next) => {
 };
 
 /**
- * @desc    Verify signup OTP, activate account, and return JWT + user
+ * @desc    Verify signup OTP, activate account, and issue access JWT + refresh cookie
  * @route   POST /api/v1/auth/verify-otp
  * @access  Public
  */
@@ -174,18 +231,21 @@ export const verifyOtp = async (req, res, next) => {
       return res.status(400).json({ message: 'Email is required.' });
     }
 
-    const normalizedOtp = otp !== undefined && otp !== null ? String(otp).trim() : '';
+    const normalizedOtp =
+      otp !== undefined && otp !== null ? String(otp).trim() : '';
     if (!/^\d{6}$/.test(normalizedOtp)) {
       return res.status(400).json({ message: 'OTP must be a 6-digit number.' });
     }
 
     const normalizedEmail = email.trim().toLowerCase();
     const user = await User.findOne({ email: normalizedEmail }).select(
-      '+otp +otpExpires'
+      '+otp +otpExpires +refreshTokenHash'
     );
 
     if (!user) {
-      return res.status(404).json({ message: 'No account found with this email.' });
+      return res
+        .status(404)
+        .json({ message: 'No account found with this email.' });
     }
 
     if (user.isVerified) {
@@ -200,16 +260,15 @@ export const verifyOtp = async (req, res, next) => {
       });
     }
 
-    if (!hashesMatch(hashOtp(normalizedOtp), user.otp)) {
+    if (!hashesMatch(hashValue(normalizedOtp), user.otp)) {
       return res.status(400).json({ message: 'Invalid OTP.' });
     }
 
     user.isVerified = true;
     user.otp = null;
     user.otpExpires = null;
-    await user.save();
 
-    const token = generateToken(user._id);
+    const token = await issueAuthSession(user, res);
 
     return res.status(200).json({
       message: 'Email verified successfully.',
@@ -238,7 +297,9 @@ export const resendOtp = async (req, res, next) => {
     const user = await User.findOne({ email: normalizedEmail });
 
     if (!user) {
-      return res.status(404).json({ message: 'No account found with this email.' });
+      return res
+        .status(404)
+        .json({ message: 'No account found with this email.' });
     }
 
     if (user.isVerified) {
@@ -248,7 +309,7 @@ export const resendOtp = async (req, res, next) => {
     }
 
     const otp = generateOtp();
-    user.otp = hashOtp(otp);
+    user.otp = hashValue(otp);
     user.otpExpires = new Date(Date.now() + OTP_EXPIRY_MS);
     await user.save();
 
@@ -259,7 +320,8 @@ export const resendOtp = async (req, res, next) => {
     });
 
     return res.status(200).json({
-      message: 'A new 6-digit OTP has been sent to your email. It expires in 10 minutes.',
+      message:
+        'A new 6-digit OTP has been sent to your email. It expires in 10 minutes.',
       email: user.email,
     });
   } catch (error) {
@@ -268,7 +330,7 @@ export const resendOtp = async (req, res, next) => {
 };
 
 /**
- * @desc    Authenticate user and return JWT (requires verified email)
+ * @desc    Authenticate user and issue access JWT + rotating HttpOnly refresh cookie
  * @route   POST /api/v1/auth/login
  * @access  Public
  */
@@ -284,7 +346,7 @@ export const login = async (req, res, next) => {
 
     const normalizedEmail = email.trim().toLowerCase();
     const user = await User.findOne({ email: normalizedEmail }).select(
-      '+password'
+      '+password +refreshTokenHash'
     );
 
     if (!user) {
@@ -302,18 +364,218 @@ export const login = async (req, res, next) => {
 
     if (!user.isVerified) {
       return res.status(403).json({
-        message:
-          'Please verify your email with the OTP before logging in.',
+        message: 'Please verify your email with the OTP before logging in.',
         requiresVerification: true,
         email: user.email,
       });
     }
 
-    const token = generateToken(user._id);
+    const token = await issueAuthSession(user, res);
 
     return res.status(200).json({
       token,
       user: user.toJSON(),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * @desc    Rotate HttpOnly refresh token cookie and return a new access JWT
+ * @route   POST /api/v1/auth/refresh
+ * @access  Public (requires valid refreshToken cookie)
+ */
+export const refreshSession = async (req, res, next) => {
+  try {
+    const incomingToken = req.cookies?.[REFRESH_COOKIE_NAME];
+
+    if (!incomingToken) {
+      return res.status(401).json({
+        message: 'Refresh token missing. Please log in again.',
+      });
+    }
+
+    let decoded;
+    try {
+      decoded = jwt.verify(incomingToken, getRefreshSecret());
+    } catch {
+      res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions());
+      return res.status(401).json({
+        message: 'Invalid or expired refresh token. Please log in again.',
+      });
+    }
+
+    if (decoded.type !== 'refresh' || !decoded.id) {
+      res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions());
+      return res.status(401).json({
+        message: 'Invalid refresh token.',
+      });
+    }
+
+    const user = await User.findById(decoded.id).select('+refreshTokenHash');
+    if (!user || !user.refreshTokenHash) {
+      res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions());
+      return res.status(401).json({
+        message: 'Session expired. Please log in again.',
+      });
+    }
+
+    // Reuse detection: if cookie doesn't match the latest stored hash, revoke session
+    if (!hashesMatch(hashValue(incomingToken), user.refreshTokenHash)) {
+      user.refreshTokenHash = null;
+      await user.save();
+      res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions());
+      return res.status(401).json({
+        message: 'Refresh token has been revoked. Please log in again.',
+      });
+    }
+
+    const token = await issueAuthSession(user, res);
+
+    return res.status(200).json({
+      token,
+      user: user.toJSON(),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * @desc    Log out user, revoke stored refresh token hash, and clear cookie
+ * @route   POST /api/v1/auth/logout
+ * @access  Public
+ */
+export const logout = async (req, res, next) => {
+  try {
+    const incomingToken = req.cookies?.[REFRESH_COOKIE_NAME];
+
+    if (incomingToken) {
+      try {
+        const decoded = jwt.verify(incomingToken, getRefreshSecret());
+        if (decoded?.id) {
+          await User.findByIdAndUpdate(decoded.id, {
+            $set: { refreshTokenHash: null },
+          });
+        }
+      } catch {
+        // Ignore invalid/expired token on logout — still clear cookie below
+      }
+    }
+
+    res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions());
+
+    return res.status(200).json({
+      message: 'Logged out successfully.',
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * @desc    Send a 6-digit password reset OTP to the user's email
+ * @route   POST /api/v1/auth/forgot-password
+ * @access  Public
+ */
+export const forgotPassword = async (req, res, next) => {
+  try {
+    const { email } = req.body;
+
+    const emailError = validateEmail(email);
+    if (emailError) {
+      return res.status(400).json({ message: emailError });
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    const user = await User.findOne({ email: normalizedEmail });
+
+    // Always return the same success message to avoid leaking account existence
+    const genericResponse = {
+      message:
+        'If an account with that email exists, a 6-digit password reset OTP has been sent. It expires in 10 minutes.',
+    };
+
+    if (!user) {
+      return res.status(200).json(genericResponse);
+    }
+
+    const otp = generateOtp();
+    user.resetOtp = hashValue(otp);
+    user.resetOtpExpires = new Date(Date.now() + OTP_EXPIRY_MS);
+    await user.save();
+
+    await sendPasswordResetOtpEmail({
+      to: user.email,
+      name: user.name,
+      otp,
+    });
+
+    return res.status(200).json(genericResponse);
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * @desc    Reset password using a valid 6-digit OTP and revoke active sessions
+ * @route   POST /api/v1/auth/reset-password
+ * @access  Public
+ */
+export const resetPassword = async (req, res, next) => {
+  try {
+    const { email, otp, newPassword } = req.body;
+
+    const emailError = validateEmail(email);
+    if (emailError) {
+      return res.status(400).json({ message: emailError });
+    }
+
+    const normalizedOtp =
+      otp !== undefined && otp !== null ? String(otp).trim() : '';
+    if (!/^\d{6}$/.test(normalizedOtp)) {
+      return res.status(400).json({ message: 'OTP must be a 6-digit number.' });
+    }
+
+    const passwordError = validatePassword(newPassword);
+    if (passwordError) {
+      return res.status(400).json({ message: passwordError });
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    const user = await User.findOne({ email: normalizedEmail }).select(
+      '+resetOtp +resetOtpExpires +refreshTokenHash'
+    );
+
+    if (
+      !user ||
+      !user.resetOtp ||
+      !user.resetOtpExpires ||
+      user.resetOtpExpires.getTime() < Date.now()
+    ) {
+      return res.status(400).json({
+        message: 'Invalid or expired password reset OTP.',
+      });
+    }
+
+    if (!hashesMatch(hashValue(normalizedOtp), user.resetOtp)) {
+      return res.status(400).json({
+        message: 'Invalid or expired password reset OTP.',
+      });
+    }
+
+    user.password = newPassword;
+    user.resetOtp = null;
+    user.resetOtpExpires = null;
+    // Revoke existing refresh session after password change
+    user.refreshTokenHash = null;
+    await user.save();
+
+    res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions());
+
+    return res.status(200).json({
+      message: 'Password reset successfully. Please log in with your new password.',
     });
   } catch (error) {
     return next(error);

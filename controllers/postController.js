@@ -3,6 +3,7 @@ import Post from '../models/Post.js';
 import {
   isCloudinaryConfigured,
   uploadBufferToCloudinary,
+  deleteFromCloudinary,
 } from '../config/cloudinary.js';
 
 /**
@@ -11,18 +12,63 @@ import {
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * @desc    Get paginated feed of posts with sorting, search, and username filtering
- * @route   GET /api/posts
+ * Attach computed likesCount/commentsCount on lean query results.
+ */
+const withCounts = (post) => ({
+  ...post,
+  likesCount: Array.isArray(post.likes) ? post.likes.length : 0,
+  commentsCount: Array.isArray(post.comments) ? post.comments.length : 0,
+});
+
+/**
+ * Encode a stable pagination cursor from { createdAt, _id }.
+ */
+const encodeCursor = (post) => {
+  const payload = {
+    createdAt: new Date(post.createdAt).toISOString(),
+    id: String(post._id),
+  };
+  return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+};
+
+/**
+ * Decode and validate an opaque cursor string. Returns null on invalid input.
+ */
+const decodeCursor = (cursor) => {
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(String(cursor), 'base64url').toString('utf8')
+    );
+    const date = new Date(parsed.createdAt);
+    if (
+      Number.isNaN(date.getTime()) ||
+      !mongoose.Types.ObjectId.isValid(parsed.id)
+    ) {
+      return null;
+    }
+    return {
+      createdAt: date,
+      id: new mongoose.Types.ObjectId(parsed.id),
+    };
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * @desc    Get paginated feed of posts (supports cursor & offset pagination, sorting, search, username)
+ * @route   GET /api/v1/posts
  * @access  Public
  */
 export const getPosts = async (req, res, next) => {
   try {
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 10, 1), 50);
-    const skip = (page - 1) * limit;
     const sortOption = req.query.sort || 'latest';
     const search = (req.query.search || '').trim();
     const username = (req.query.username || '').trim().toLowerCase();
+    const cursorParam =
+      typeof req.query.cursor === 'string' ? req.query.cursor.trim() : '';
 
     const filter = {};
 
@@ -43,12 +89,15 @@ export const getPosts = async (req, res, next) => {
     const totalPages = Math.ceil(totalPosts / limit);
 
     let posts;
+    let hasMore;
+    let nextCursor = null;
 
     if (sortOption === 'mostLiked' || sortOption === 'mostCommented') {
+      const skip = (page - 1) * limit;
       const primarySort =
         sortOption === 'mostLiked'
-          ? { likesCount: -1, createdAt: -1 }
-          : { commentsCount: -1, createdAt: -1 };
+          ? { likesCount: -1, createdAt: -1, _id: -1 }
+          : { commentsCount: -1, createdAt: -1, _id: -1 };
 
       posts = await Post.aggregate([
         { $match: filter },
@@ -62,20 +111,49 @@ export const getPosts = async (req, res, next) => {
         { $skip: skip },
         { $limit: limit },
       ]);
+      hasMore = page < totalPages;
+    } else if (cursorParam) {
+      // Cursor-based pagination (O(log n) index seek, immune to duplicate/skipped posts on live feeds)
+      const decoded = decodeCursor(cursorParam);
+      if (!decoded) {
+        return res.status(400).json({ message: 'Invalid cursor parameter.' });
+      }
+
+      const cursorCondition = {
+        $or: [
+          { createdAt: { $lt: decoded.createdAt } },
+          { createdAt: decoded.createdAt, _id: { $lt: decoded.id } },
+        ],
+      };
+
+      const query =
+        Object.keys(filter).length > 0
+          ? { $and: [filter, cursorCondition] }
+          : cursorCondition;
+
+      const rawPosts = await Post.find(query)
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(limit + 1)
+        .lean();
+
+      hasMore = rawPosts.length > limit;
+      const sliced = hasMore ? rawPosts.slice(0, limit) : rawPosts;
+      posts = sliced.map(withCounts);
+      nextCursor =
+        hasMore && posts.length > 0 ? encodeCursor(posts[posts.length - 1]) : null;
     } else {
-      // Default: sort by latest using the createdAt index
+      // Default offset load for sort=latest; also returns nextCursor so clients can switch to cursor mode
+      const skip = (page - 1) * limit;
       const rawPosts = await Post.find(filter)
-        .sort({ createdAt: -1 })
+        .sort({ createdAt: -1, _id: -1 })
         .skip(skip)
         .limit(limit)
         .lean();
 
-      // Attach computed counts so lean feed responses match aggregation/virtual shape
-      posts = rawPosts.map((post) => ({
-        ...post,
-        likesCount: Array.isArray(post.likes) ? post.likes.length : 0,
-        commentsCount: Array.isArray(post.comments) ? post.comments.length : 0,
-      }));
+      posts = rawPosts.map(withCounts);
+      hasMore = page < totalPages;
+      nextCursor =
+        hasMore && posts.length > 0 ? encodeCursor(posts[posts.length - 1]) : null;
     }
 
     return res.status(200).json({
@@ -83,7 +161,8 @@ export const getPosts = async (req, res, next) => {
       currentPage: page,
       totalPages,
       totalPosts,
-      hasMore: page < totalPages,
+      hasMore,
+      nextCursor,
     });
   } catch (error) {
     return next(error);
@@ -92,7 +171,7 @@ export const getPosts = async (req, res, next) => {
 
 /**
  * @desc    Create a new post (requires at least text OR image)
- * @route   POST /api/posts
+ * @route   POST /api/v1/posts
  * @access  Protected
  */
 export const createPost = async (req, res, next) => {
@@ -100,11 +179,14 @@ export const createPost = async (req, res, next) => {
     const text = typeof req.body.text === 'string' ? req.body.text.trim() : '';
     let imageUrl =
       typeof req.body.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
+    let imagePublicId = '';
 
     // Handle multipart file upload via multer memoryStorage (Render-safe)
     if (req.file && req.file.buffer) {
       if (isCloudinaryConfigured()) {
-        imageUrl = await uploadBufferToCloudinary(req.file.buffer);
+        const uploaded = await uploadBufferToCloudinary(req.file.buffer);
+        imageUrl = uploaded.url;
+        imagePublicId = uploaded.publicId;
       } else {
         // Fallback to base64 data URI when Cloudinary env vars are not configured
         const base64Data = req.file.buffer.toString('base64');
@@ -124,6 +206,7 @@ export const createPost = async (req, res, next) => {
       authorUsername: req.user.username,
       text,
       imageUrl,
+      imagePublicId,
     });
 
     return res.status(201).json(post);
@@ -133,8 +216,8 @@ export const createPost = async (req, res, next) => {
 };
 
 /**
- * @desc    Toggle like on a post for the logged-in user
- * @route   PUT /api/posts/:id/like
+ * @desc    Atomically toggle like on a post for the logged-in user (race-condition safe)
+ * @route   PUT /api/v1/posts/:id/like
  * @access  Protected
  */
 export const toggleLike = async (req, res, next) => {
@@ -145,36 +228,47 @@ export const toggleLike = async (req, res, next) => {
       return res.status(400).json({ message: 'Invalid post ID format.' });
     }
 
-    const post = await Post.findById(id);
-    if (!post) {
-      return res.status(404).json({ message: 'Post not found.' });
-    }
-
-    const userIdStr = req.user._id.toString();
-    const existingIndex = post.likes.findIndex(
-      (like) => like.userId.toString() === userIdStr
+    // Step 1: Try atomic unlike if this user already liked the post
+    let updatedPost = await Post.findOneAndUpdate(
+      { _id: id, 'likes.userId': req.user._id },
+      { $pull: { likes: { userId: req.user._id } } },
+      { new: true }
     );
 
-    if (existingIndex !== -1) {
-      post.likes.splice(existingIndex, 1);
-    } else {
-      post.likes.push({
-        userId: req.user._id,
-        username: req.user.username,
-      });
+    // Step 2: Otherwise atomically add like only if user is not already present
+    if (!updatedPost) {
+      updatedPost = await Post.findOneAndUpdate(
+        { _id: id, 'likes.userId': { $ne: req.user._id } },
+        {
+          $push: {
+            likes: {
+              userId: req.user._id,
+              username: req.user.username,
+            },
+          },
+        },
+        { new: true }
+      );
     }
 
-    await post.save();
+    // Step 3: If neither matched, either the post doesn't exist or a concurrent request flipped it
+    if (!updatedPost) {
+      const existing = await Post.findById(id);
+      if (!existing) {
+        return res.status(404).json({ message: 'Post not found.' });
+      }
+      updatedPost = existing;
+    }
 
-    return res.status(200).json(post);
+    return res.status(200).json(updatedPost);
   } catch (error) {
     return next(error);
   }
 };
 
 /**
- * @desc    Add a comment to a post
- * @route   POST /api/posts/:id/comment
+ * @desc    Atomically add a comment to a post (race-condition safe)
+ * @route   POST /api/v1/posts/:id/comment
  * @access  Protected
  */
 export const addComment = async (req, res, next) => {
@@ -190,29 +284,34 @@ export const addComment = async (req, res, next) => {
       return res.status(400).json({ message: 'Comment text cannot be empty.' });
     }
 
-    const post = await Post.findById(id);
-    if (!post) {
+    const updatedPost = await Post.findByIdAndUpdate(
+      id,
+      {
+        $push: {
+          comments: {
+            userId: req.user._id,
+            username: req.user.username,
+            text,
+            createdAt: new Date(),
+          },
+        },
+      },
+      { new: true, runValidators: true }
+    );
+
+    if (!updatedPost) {
       return res.status(404).json({ message: 'Post not found.' });
     }
 
-    post.comments.push({
-      userId: req.user._id,
-      username: req.user.username,
-      text,
-      createdAt: new Date(),
-    });
-
-    await post.save();
-
-    return res.status(201).json(post);
+    return res.status(201).json(updatedPost);
   } catch (error) {
     return next(error);
   }
 };
 
 /**
- * @desc    Delete a post (author only)
- * @route   DELETE /api/posts/:id
+ * @desc    Delete a post (author only) and remove its image from Cloudinary
+ * @route   DELETE /api/v1/posts/:id
  * @access  Protected
  */
 export const deletePost = async (req, res, next) => {
@@ -234,7 +333,13 @@ export const deletePost = async (req, res, next) => {
       });
     }
 
+    const publicIdToDelete = post.imagePublicId;
     await post.deleteOne();
+
+    // Best-effort cleanup of stored Cloudinary image asset
+    if (publicIdToDelete) {
+      await deleteFromCloudinary(publicIdToDelete);
+    }
 
     return res.status(200).json({
       message: 'Post deleted successfully.',
