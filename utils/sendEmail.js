@@ -1,4 +1,4 @@
-const BREVO_API_URL = 'https://api.brevo.com/v3/smtp/email';
+import nodemailer from 'nodemailer';
 
 /**
  * Escape basic HTML characters to keep email templates safe.
@@ -12,72 +12,39 @@ const escapeHtml = (value = '') =>
     .replace(/'/g, '&#39;');
 
 /**
- * Check whether required Brevo HTTP API environment variables are configured.
+ * Check whether required SMTP environment variables are configured.
  */
-export const isBrevoConfigured = () => {
-  return Boolean(process.env.BREVO_API_KEY && process.env.EMAIL_FROM);
-};
-
-// Keep legacy export name so any existing imports continue working unchanged
-export const isSmtpConfigured = isBrevoConfigured;
-
-/**
- * Parse a plain email address from EMAIL_FROM (supports either "a@b.com" or "Name <a@b.com>").
- */
-const parseSenderEmail = () => {
-  const raw = (process.env.EMAIL_FROM || '').trim();
-  const angleMatch = raw.match(/<([^>]+)>/);
-  return (angleMatch ? angleMatch[1] : raw).trim();
+export const isSmtpConfigured = () => {
+  return Boolean(
+    process.env.SMTP_HOST &&
+      process.env.SMTP_PORT &&
+      process.env.SMTP_USER &&
+      process.env.SMTP_PASS
+  );
 };
 
 /**
- * Send a transactional email via Brevo's HTTP API using native fetch.
- * Works on Render's free tier where outbound SMTP ports are blocked.
+ * Create a configured Nodemailer transporter or throw a clear 500 error.
  */
-const sendViaBrevo = async ({ to, name, subject, textContent, htmlContent }) => {
-  if (!isBrevoConfigured()) {
+const createTransporter = () => {
+  if (!isSmtpConfigured()) {
     const error = new Error(
-      'Email service is not configured. Please set BREVO_API_KEY and EMAIL_FROM in your environment variables.'
+      'SMTP is not configured. Please set SMTP_HOST, SMTP_PORT, SMTP_USER, and SMTP_PASS in your environment variables.'
     );
     error.statusCode = 500;
     throw error;
   }
 
-  const response = await fetch(BREVO_API_URL, {
-    method: 'POST',
-    headers: {
-      'api-key': process.env.BREVO_API_KEY,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
+  const port = Number(process.env.SMTP_PORT);
+  return nodemailer.createTransport({
+    host: process.env.SMTP_HOST,
+    port,
+    secure: port === 465,
+    auth: {
+      user: process.env.SMTP_USER,
+      pass: process.env.SMTP_PASS,
     },
-    body: JSON.stringify({
-      sender: {
-        name: 'SocialPlanet',
-        email: parseSenderEmail(),
-      },
-      to: [{ email: to, name: name || to }],
-      subject,
-      textContent,
-      htmlContent,
-    }),
   });
-
-  if (!response.ok) {
-    let detail = '';
-    try {
-      const data = await response.json();
-      detail = data?.message || JSON.stringify(data);
-    } catch {
-      detail = await response.text().catch(() => '');
-    }
-    const error = new Error(
-      `Failed to send email via Brevo (HTTP ${response.status})${detail ? `: ${detail}` : '.'}`
-    );
-    error.statusCode = 502;
-    throw error;
-  }
-
-  return response.json().catch(() => ({}));
 };
 
 const buildOtpHtml = ({ heading, name, intro, otp, footer }) => `
@@ -92,16 +59,21 @@ const buildOtpHtml = ({ heading, name, intro, otp, footer }) => `
   </div>
 `;
 
+const getFromAddress = () =>
+  process.env.SMTP_FROM || `SocialPlanet <${process.env.SMTP_USER}>`;
+
 /**
  * Send a 6-digit email verification OTP for new signups.
  */
 export const sendOtpEmail = async ({ to, name, otp }) => {
-  await sendViaBrevo({
+  const transporter = createTransporter();
+
+  await transporter.sendMail({
+    from: getFromAddress(),
     to,
-    name,
     subject: 'Verify your SocialPlanet account',
-    textContent: `Hi ${name},\n\nYour SocialPlanet verification OTP is: ${otp}\n\nThis code expires in 10 minutes. If you did not create an account, please ignore this email.`,
-    htmlContent: buildOtpHtml({
+    text: `Hi ${name},\n\nYour SocialPlanet verification OTP is: ${otp}\n\nThis code expires in 10 minutes. If you did not create an account, please ignore this email.`,
+    html: buildOtpHtml({
       heading: 'Verify your SocialPlanet account',
       name,
       intro: 'Use the verification code below to activate your account:',
@@ -116,12 +88,14 @@ export const sendOtpEmail = async ({ to, name, otp }) => {
  * Send a 6-digit password reset OTP for forgot-password requests.
  */
 export const sendPasswordResetOtpEmail = async ({ to, name, otp }) => {
-  await sendViaBrevo({
+  const transporter = createTransporter();
+
+  await transporter.sendMail({
+    from: getFromAddress(),
     to,
-    name,
     subject: 'Reset your SocialPlanet password',
-    textContent: `Hi ${name},\n\nYour SocialPlanet password reset OTP is: ${otp}\n\nThis code expires in 10 minutes. If you did not request a password reset, you can safely ignore this email.`,
-    htmlContent: buildOtpHtml({
+    text: `Hi ${name},\n\nYour SocialPlanet password reset OTP is: ${otp}\n\nThis code expires in 10 minutes. If you did not request a password reset, you can safely ignore this email.`,
+    html: buildOtpHtml({
       heading: 'Reset your SocialPlanet password',
       name,
       intro: 'Use the code below to reset your password:',
