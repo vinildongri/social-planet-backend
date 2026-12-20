@@ -11,6 +11,10 @@ const escapeHtml = (value = '') =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
+const getSmtpUser = () => process.env.SMTP_USER || process.env.SMTP_EMAIL || '';
+const getSmtpPass = () =>
+  process.env.SMTP_PASS || process.env.SMTP_PASSWORD || '';
+
 /**
  * Check whether required SMTP environment variables are configured.
  */
@@ -18,13 +22,30 @@ export const isSmtpConfigured = () => {
   return Boolean(
     process.env.SMTP_HOST &&
       process.env.SMTP_PORT &&
-      process.env.SMTP_USER &&
-      process.env.SMTP_PASS
+      getSmtpUser() &&
+      getSmtpPass()
   );
 };
 
 /**
- * Create a configured Nodemailer transporter or throw a clear 500 error.
+ * Resolve sender address, avoiding placeholder domains like "yourdomain.com".
+ */
+const getFromAddress = () => {
+  const user = getSmtpUser();
+  if (process.env.SMTP_FROM_EMAIL) {
+    const name = process.env.SMTP_FROM_NAME || 'SocialPlanet';
+    return `"${name}" <${process.env.SMTP_FROM_EMAIL}>`;
+  }
+  const from = (process.env.SMTP_FROM || '').trim();
+  if (from && !from.includes('yourdomain.com')) {
+    return from;
+  }
+  return `"SocialPlanet" <${user}>`;
+};
+
+/**
+ * Create a configured Nodemailer transporter with IPv4 forcing and timeouts
+ * so it never hangs indefinitely if the network drops IPv6 or blocks SMTP.
  */
 const createTransporter = () => {
   if (!isSmtpConfigured()) {
@@ -39,10 +60,15 @@ const createTransporter = () => {
   return nodemailer.createTransport({
     host: process.env.SMTP_HOST,
     port,
-    secure: port === 465,
+    secure: port === 465, // false for 587 (STARTTLS), true for 465 (SSL)
+    requireTLS: port === 587,
+    family: 4, // Force IPv4 so Linux/Node 26 doesn't hang on unreachable IPv6
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
     auth: {
-      user: process.env.SMTP_USER,
-      pass: process.env.SMTP_PASS,
+      user: getSmtpUser(),
+      pass: getSmtpPass(),
     },
   });
 };
@@ -59,16 +85,25 @@ const buildOtpHtml = ({ heading, name, intro, otp, footer }) => `
   </div>
 `;
 
-const getFromAddress = () =>
-  process.env.SMTP_FROM || `SocialPlanet <${process.env.SMTP_USER}>`;
+const sendMailWithHandling = async (mailOptions) => {
+  const transporter = createTransporter();
+  try {
+    await transporter.sendMail(mailOptions);
+  } catch (error) {
+    console.error('Mail Error:', error.code || error.name, error.message);
+    const wrapped = new Error(
+      `Failed to send email (${error.code || 'SMTP_ERROR'}): ${error.message}`
+    );
+    wrapped.statusCode = 502;
+    throw wrapped;
+  }
+};
 
 /**
  * Send a 6-digit email verification OTP for new signups.
  */
 export const sendOtpEmail = async ({ to, name, otp }) => {
-  const transporter = createTransporter();
-
-  await transporter.sendMail({
+  await sendMailWithHandling({
     from: getFromAddress(),
     to,
     subject: 'Verify your SocialPlanet account',
@@ -88,9 +123,7 @@ export const sendOtpEmail = async ({ to, name, otp }) => {
  * Send a 6-digit password reset OTP for forgot-password requests.
  */
 export const sendPasswordResetOtpEmail = async ({ to, name, otp }) => {
-  const transporter = createTransporter();
-
-  await transporter.sendMail({
+  await sendMailWithHandling({
     from: getFromAddress(),
     to,
     subject: 'Reset your SocialPlanet password',
